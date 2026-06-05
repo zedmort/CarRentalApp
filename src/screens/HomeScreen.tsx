@@ -1,4 +1,5 @@
-import React, { useEffect, useState, useCallback } from 'react';
+import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { useFocusEffect } from 'expo-router';
 import {
   View, Text, StyleSheet, ScrollView,
   TouchableOpacity, Image, RefreshControl, TextInput, Modal, FlatList,
@@ -24,7 +25,27 @@ interface Car {
   seats: number;
   with_driver: boolean;
   is_available: boolean;
-  profiles: { full_name: string; avatar_url: string | null };
+  owner: { full_name: string; avatar_url: string | null };
+}
+
+interface PendingBid {
+  id: string;
+  car_id: string;
+  offered_price: number;
+  created_at: string;
+  start_date: string;
+  end_date: string;
+  car: { brand: string; model: string } | null;
+  renter: { full_name: string } | null;
+}
+
+interface MyBidNotif {
+  id: string;
+  car_id: string;
+  offered_price: number;
+  status: 'accepted' | 'rejected';
+  updated_at: string;
+  car: { brand: string; model: string } | null;
 }
 
 export default function HomeScreen() {
@@ -45,13 +66,23 @@ export default function HomeScreen() {
   // Owner view: show MY cars tab
   const [ownerTab, setOwnerTab] = useState<'browse' | 'mine'>('browse');
   const [myCars, setMyCars] = useState<Car[]>([]);
+  const [pendingBids, setPendingBids] = useState<PendingBid[]>([]);
+  const [dismissedBids, setDismissedBids] = useState<Set<string>>(new Set());
+  const realtimeRef = useRef<ReturnType<typeof supabase.channel> | null>(null);
+
+  // Renter: bids on my cars + status notifications
+  const [myBidNotifs, setMyBidNotifs] = useState<MyBidNotif[]>([]);
+  const [dismissedNotifs, setDismissedNotifs] = useState<Set<string>>(new Set());
+  // Map of car_id -> bid status for badge display on car cards
+  const [myBidCarMap, setMyBidCarMap] = useState<Record<string, { status: string; offered_price: number }>>({});
 
   const fetchCars = useCallback(async () => {
-    const { data } = await supabase
+    const { data, error } = await supabase
       .from('cars')
-      .select('*, profiles(full_name, avatar_url)')
+      .select('*, owner:profiles!owner_id(full_name, avatar_url)')
       .eq('is_available', true)
       .order('created_at', { ascending: false });
+    if (error) console.warn('[HomeScreen] fetchCars error:', error.message);
     if (data) { setCars(data); }
     setLoading(false);
     setRefreshing(false);
@@ -61,14 +92,85 @@ export default function HomeScreen() {
     if (!profile?.id) return;
     const { data } = await supabase
       .from('cars')
-      .select('*, profiles(full_name, avatar_url)')
+      .select('*, owner:profiles!owner_id(full_name, avatar_url)')
       .eq('owner_id', profile.id)
       .order('created_at', { ascending: false });
     if (data) setMyCars(data);
   }, [profile?.id]);
 
-  useEffect(() => { fetchCars(); }, [fetchCars]);
-  useEffect(() => { if (profile?.role === 'owner') fetchMyCars(); }, [fetchMyCars, profile?.role]);
+  const fetchMyBids = useCallback(async () => {
+    if (!profile?.id || profile.role === 'owner') return;
+    const { data } = await supabase
+      .from('bids')
+      .select('id, car_id, offered_price, status, updated_at, car:cars(brand, model)')
+      .eq('renter_id', profile.id)
+      .in('status', ['pending', 'accepted', 'rejected'])
+      .order('updated_at', { ascending: false });
+    if (data) {
+      // Notification: accepted or rejected bids
+      const notifs = (data as any[]).filter(
+        (b: any) => b.status === 'accepted' || b.status === 'rejected'
+      ) as MyBidNotif[];
+      setMyBidNotifs(notifs);
+      // Badge map: all active bids keyed by car_id
+      const map: Record<string, { status: string; offered_price: number }> = {};
+      for (const b of data as any[]) {
+        map[b.car_id] = { status: b.status, offered_price: b.offered_price };
+      }
+      setMyBidCarMap(map);
+    }
+  }, [profile?.id, profile?.role]);
+
+  const fetchPendingBids = useCallback(async () => {
+    if (!profile?.id || profile.role !== 'owner') return;
+    const { data: carData } = await supabase
+      .from('cars')
+      .select('id')
+      .eq('owner_id', profile.id);
+    if (!carData || carData.length === 0) return;
+    const carIds = carData.map((c: { id: string }) => c.id);
+    const { data } = await supabase
+      .from('bids')
+      .select('id, car_id, offered_price, created_at, start_date, end_date, car:cars(brand, model), renter:profiles!renter_id(full_name)')
+      .in('car_id', carIds)
+      .eq('status', 'pending')
+      .order('created_at', { ascending: false });
+    if (data) setPendingBids(data as any);
+  }, [profile?.id, profile?.role]);
+
+  // Refresh data every time the screen comes into focus (e.g. after adding a car)
+  useFocusEffect(
+    useCallback(() => {
+      fetchCars();
+      if (profile?.role === 'owner') {
+        fetchMyCars();
+        fetchPendingBids();
+      } else {
+        fetchMyBids();
+      }
+    }, [fetchCars, fetchMyCars, fetchPendingBids, fetchMyBids, profile?.role])
+  );
+
+  // Realtime subscriptions
+  useEffect(() => {
+    if (!profile?.id) return;
+    const channelName = profile.role === 'owner'
+      ? 'owner-bids-' + profile.id
+      : 'renter-bids-' + profile.id;
+    const channel = supabase
+      .channel(channelName)
+      .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'bids' }, () => {
+        if (profile.role === 'owner') fetchPendingBids();
+        else fetchMyBids();
+      })
+      .on('postgres_changes', { event: 'UPDATE', schema: 'public', table: 'bids' }, () => {
+        if (profile.role === 'owner') fetchPendingBids();
+        else fetchMyBids();
+      })
+      .subscribe();
+    realtimeRef.current = channel;
+    return () => { supabase.removeChannel(channel); };
+  }, [profile?.id, profile?.role, fetchPendingBids, fetchMyBids]);
 
   useEffect(() => {
     let result = cars;
@@ -91,7 +193,7 @@ export default function HomeScreen() {
 
   const activeFiltersCount = [selectedCategory, selectedWilaya, driverFilter !== 'all', minPrice, maxPrice].filter(Boolean).length;
 
-  const CarCard = ({ car, showStatus }: { car: Car; showStatus?: boolean }) => (
+  const CarCard = ({ car, showStatus, myBid }: { car: Car; showStatus?: boolean; myBid?: { status: string; offered_price: number } }) => (
     <TouchableOpacity
       style={styles.carCard}
       activeOpacity={0.92}
@@ -124,6 +226,26 @@ export default function HomeScreen() {
             <Text style={styles.unavailableText}>Indisponible</Text>
           </View>
         )}
+        {myBid && (
+          <View style={[
+            styles.myBidBadge,
+            myBid.status === 'accepted' && styles.myBidBadgeAccepted,
+            myBid.status === 'rejected' && styles.myBidBadgeRejected,
+          ]}>
+            <MaterialCommunityIcons
+              name={myBid.status === 'accepted' ? 'check-circle' : myBid.status === 'rejected' ? 'close-circle' : 'clock-outline'}
+              size={11}
+              color={myBid.status === 'accepted' ? Colors.success : myBid.status === 'rejected' ? Colors.danger : Colors.warning}
+            />
+            <Text style={[
+              styles.myBidBadgeText,
+              myBid.status === 'accepted' && { color: Colors.success },
+              myBid.status === 'rejected' && { color: Colors.danger },
+            ]}>
+              {myBid.status === 'accepted' ? 'Acceptée' : myBid.status === 'rejected' ? 'Refusée' : 'En attente'} · {myBid.offered_price.toLocaleString()} DA
+            </Text>
+          </View>
+        )}
       </View>
       <View style={styles.carInfo}>
         <View style={styles.carTitleRow}>
@@ -151,10 +273,10 @@ export default function HomeScreen() {
         <View style={styles.ownerRow}>
           <View style={styles.ownerAvatar}>
             <Text style={styles.ownerInitial}>
-              {car.profiles?.full_name?.[0]?.toUpperCase() ?? '?'}
+              {car.owner?.full_name?.[0]?.toUpperCase() ?? '?'}
             </Text>
           </View>
-          <Text style={styles.ownerName}>{car.profiles?.full_name}</Text>
+          <Text style={styles.ownerName}>{car.owner?.full_name}</Text>
           <View style={styles.ratingPill}>
             <MaterialCommunityIcons name="star" size={11} color={Colors.warning} />
             <Text style={styles.ratingText}>4.8</Text>
@@ -172,7 +294,7 @@ export default function HomeScreen() {
 
       <ScrollView
         showsVerticalScrollIndicator={false}
-        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchCars(); if (isOwner) fetchMyCars(); }} tintColor={Colors.primary} />}
+        refreshControl={<RefreshControl refreshing={refreshing} onRefresh={() => { setRefreshing(true); fetchCars(); if (isOwner) { fetchMyCars(); fetchPendingBids(); } else { fetchMyBids(); } }} tintColor={Colors.primary} />}
       >
         {/* Header */}
         <LinearGradient colors={['#0A0A0F', 'transparent']} style={styles.header}>
@@ -185,6 +307,57 @@ export default function HomeScreen() {
               <MaterialCommunityIcons name="account-outline" size={22} color={Colors.textPrimary} />
             </TouchableOpacity>
           </View>
+
+          {/* ── RENTER: Bid status notifications ── */}
+          {!isOwner && myBidNotifs.filter(b => !dismissedNotifs.has(b.id)).length > 0 && (
+            <View style={styles.bidNotifContainer}>
+              <View style={styles.bidNotifHeader}>
+                <MaterialCommunityIcons name="bell-ring" size={16} color={Colors.warning} />
+                <Text style={styles.bidNotifTitle}>
+                  {myBidNotifs.filter(b => !dismissedNotifs.has(b.id)).length} mise{myBidNotifs.filter(b => !dismissedNotifs.has(b.id)).length > 1 ? 's' : ''} à jour sur vos offres
+                </Text>
+              </View>
+              {myBidNotifs.filter(b => !dismissedNotifs.has(b.id)).slice(0, 5).map(bid => (
+                <TouchableOpacity
+                  key={bid.id}
+                  style={styles.bidNotifRow}
+                  activeOpacity={0.8}
+                  onPress={() => router.push({ pathname: '/cars/[id]', params: { id: bid.car_id } })}
+                >
+                  <View style={[
+                    styles.bidStatusIcon,
+                    bid.status === 'accepted' ? styles.bidStatusIconAccepted : styles.bidStatusIconRejected,
+                  ]}>
+                    <MaterialCommunityIcons
+                      name={bid.status === 'accepted' ? 'check' : 'close'}
+                      size={16}
+                      color={bid.status === 'accepted' ? Colors.success : Colors.danger}
+                    />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.bidNotifName} numberOfLines={1}>
+                      {bid.car?.brand} {bid.car?.model}
+                    </Text>
+                    <Text style={[
+                      styles.bidNotifSub,
+                      { color: bid.status === 'accepted' ? Colors.success : Colors.danger },
+                    ]}>
+                      {bid.status === 'accepted' ? '✅ Offre acceptée' : '❌ Offre refusée'}
+                    </Text>
+                  </View>
+                  <View style={styles.bidNotifPriceBox}>
+                    <Text style={styles.bidNotifPrice}>{bid.offered_price.toLocaleString()} DA</Text>
+                  </View>
+                  <TouchableOpacity
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    onPress={() => setDismissedNotifs(prev => new Set([...prev, bid.id]))}
+                  >
+                    <MaterialCommunityIcons name="close" size={16} color={Colors.textMuted} />
+                  </TouchableOpacity>
+                </TouchableOpacity>
+              ))}
+            </View>
+          )}
 
           {/* Owner tabs */}
           {isOwner && (
@@ -201,6 +374,49 @@ export default function HomeScreen() {
               >
                 <Text style={[styles.tabText, ownerTab === 'mine' && styles.tabTextActive]}>🚗 Mes annonces {myCars.length > 0 ? `(${myCars.length})` : ''}</Text>
               </TouchableOpacity>
+            </View>
+          )}
+
+          {/* ── OWNER: Pending bid notifications ── */}
+          {isOwner && pendingBids.filter(b => !dismissedBids.has(b.id)).length > 0 && (
+            <View style={styles.bidNotifContainer}>
+              <View style={styles.bidNotifHeader}>
+                <MaterialCommunityIcons name="bell-ring" size={16} color={Colors.warning} />
+                <Text style={styles.bidNotifTitle}>
+                  {pendingBids.filter(b => !dismissedBids.has(b.id)).length} offre{pendingBids.filter(b => !dismissedBids.has(b.id)).length > 1 ? 's' : ''} en attente
+                </Text>
+              </View>
+              {pendingBids.filter(b => !dismissedBids.has(b.id)).slice(0, 5).map(bid => (
+                <TouchableOpacity
+                  key={bid.id}
+                  style={styles.bidNotifRow}
+                  activeOpacity={0.8}
+                  onPress={() => router.push({ pathname: '/cars/[id]', params: { id: bid.car_id } })}
+                >
+                  <View style={styles.bidNotifAvatar}>
+                    <Text style={styles.bidNotifAvatarText}>
+                      {bid.renter?.full_name?.[0]?.toUpperCase() ?? '?'}
+                    </Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.bidNotifName} numberOfLines={1}>
+                      {bid.renter?.full_name ?? 'Client'}
+                    </Text>
+                    <Text style={styles.bidNotifSub} numberOfLines={1}>
+                      {bid.car?.brand} {bid.car?.model} · {bid.start_date} → {bid.end_date}
+                    </Text>
+                  </View>
+                  <View style={styles.bidNotifPriceBox}>
+                    <Text style={styles.bidNotifPrice}>{bid.offered_price.toLocaleString()} DA</Text>
+                  </View>
+                  <TouchableOpacity
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    onPress={() => setDismissedBids(prev => new Set([...prev, bid.id]))}
+                  >
+                    <MaterialCommunityIcons name="close" size={16} color={Colors.textMuted} />
+                  </TouchableOpacity>
+                </TouchableOpacity>
+              ))}
             </View>
           )}
 
@@ -379,7 +595,7 @@ export default function HomeScreen() {
               </View>
             ) : (
               <View style={styles.carList}>
-                {filtered.map(car => <CarCard key={car.id} car={car} />)}
+                {filtered.map(car => <CarCard key={car.id} car={car} myBid={!isOwner ? myBidCarMap[car.id] : undefined} />)}
               </View>
             )}
           </>
@@ -429,6 +645,65 @@ const styles = StyleSheet.create({
     backgroundColor: Colors.surfaceLight, borderWidth: 1, borderColor: Colors.border,
     alignItems: 'center', justifyContent: 'center',
   },
+  // Bid notifications
+  bidNotifContainer: {
+    marginBottom: Spacing.md,
+    backgroundColor: Colors.warning + '12',
+    borderRadius: Radius.lg,
+    borderWidth: 1,
+    borderColor: Colors.warning + '40',
+    overflow: 'hidden',
+  },
+  bidNotifHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.warning + '30',
+  },
+  bidNotifTitle: { fontSize: 13, fontWeight: '700', color: Colors.warning },
+  bidNotifRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    paddingHorizontal: Spacing.md,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: Colors.warning + '18',
+  },
+  bidNotifAvatar: {
+    width: 34, height: 34, borderRadius: 17,
+    backgroundColor: Colors.primary + '30',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  bidNotifAvatarText: { fontSize: 14, fontWeight: '800', color: Colors.primary },
+  bidNotifName: { fontSize: 13, fontWeight: '700', color: Colors.textPrimary },
+  bidNotifSub: { fontSize: 11, color: Colors.textMuted, marginTop: 1 },
+  bidNotifPriceBox: {
+    backgroundColor: Colors.success + '20',
+    borderRadius: Radius.sm,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+  },
+  bidNotifPrice: { fontSize: 13, fontWeight: '800', color: Colors.success },
+  bidStatusIcon: {
+    width: 30, height: 30, borderRadius: 15,
+    alignItems: 'center', justifyContent: 'center',
+  },
+  bidStatusIconAccepted: { backgroundColor: Colors.success + '20' },
+  bidStatusIconRejected: { backgroundColor: Colors.danger + '20' },
+  myBidBadge: {
+    position: 'absolute', bottom: 8, left: 8,
+    flexDirection: 'row', alignItems: 'center', gap: 4,
+    backgroundColor: Colors.warning + 'CC',
+    borderRadius: Radius.sm,
+    paddingHorizontal: 7, paddingVertical: 4,
+  },
+  myBidBadgeAccepted: { backgroundColor: Colors.success + 'CC' },
+  myBidBadgeRejected: { backgroundColor: Colors.danger + 'CC' },
+  myBidBadgeText: { fontSize: 10, fontWeight: '700', color: Colors.warning },
   tabRow: {
     flexDirection: 'row', gap: Spacing.sm, marginBottom: Spacing.md,
     backgroundColor: Colors.surface, borderRadius: Radius.lg,

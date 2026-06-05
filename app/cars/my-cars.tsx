@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useCallback } from 'react';
+import { useFocusEffect } from 'expo-router';
 import {
   View, Text, StyleSheet, ScrollView, TouchableOpacity,
   Image, RefreshControl, Alert,
@@ -41,6 +42,12 @@ export default function MyCarsScreen() {
     setLoading(false);
     setRefreshing(false);
   }, [user?.id]);
+
+  useFocusEffect(
+    useCallback(() => {
+      fetchMyCars();
+    }, [fetchMyCars])
+  );
 
   useEffect(() => { fetchMyCars(); }, [fetchMyCars]);
 

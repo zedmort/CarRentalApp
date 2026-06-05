@@ -197,11 +197,9 @@ drop policy if exists "Owners can update their own cars" on cars;
 drop policy if exists "Owners can delete their own cars" on cars;
 
 -- Create updated policies
-create policy "Anyone can view verified cars"
-  on cars for select using (is_verified = true);
-
-create policy "Owners can view own cars"
-  on cars for select using (auth.uid() = owner_id);
+-- Any available car is visible to everyone; owners can always see their own cars (even unavailable ones)
+create policy "Anyone can view available cars"
+  on cars for select using (is_available = true OR auth.uid() = owner_id);
 
 create policy "Owners can insert their own cars"
   on cars for insert with check (auth.uid() = owner_id);
@@ -342,7 +340,39 @@ create policy "Authenticated users can upload car images"
   on storage.objects for insert
   with check (bucket_id = 'car-images' and auth.role() = 'authenticated');
 
--- ── 6. SAMPLE DATA (optional for testing) ─────────────────────────
+-- ── 6. MESSAGES ──────────────────────────────────────────────────
+create table if not exists public.messages (
+  id           uuid primary key default gen_random_uuid(),
+  sender_id    uuid references public.profiles(id) on delete cascade not null,
+  receiver_id  uuid references public.profiles(id) on delete cascade not null,
+  car_id       uuid references public.cars(id) on delete cascade not null,
+  content      text not null,
+  is_read      boolean not null default false,
+  created_at   timestamptz not null default now()
+);
+
+alter table public.messages enable row level security;
+
+drop policy if exists "Users can view their messages" on messages;
+drop policy if exists "Authenticated users can send messages" on messages;
+drop policy if exists "Receivers can mark messages as read" on messages;
+
+create policy "Users can view their messages"
+  on messages for select
+  using (auth.uid() = sender_id or auth.uid() = receiver_id);
+
+create policy "Authenticated users can send messages"
+  on messages for insert
+  with check (auth.uid() = sender_id);
+
+create policy "Receivers can mark messages as read"
+  on messages for update
+  using (auth.uid() = receiver_id);
+
+-- Enable realtime for messages
+alter publication supabase_realtime add table messages;
+
+-- ── 7. SAMPLE DATA (optional for testing) ─────────────────────────
 -- Uncomment to insert a sample car after registering a user
 
 -- insert into public.cars (owner_id, brand, model, year, price_per_day, wilaya, description, seats, transmission, fuel, category)

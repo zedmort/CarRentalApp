@@ -48,7 +48,10 @@ export default function TabsLayout() {
       />
       <Tabs.Screen
         name="bookings"
-        options={{ tabBarIcon: ({ focused }) => <TabIcon icon="calendar-check" focused={focused} label="Résa" /> }}
+        options={{
+          href: isOwner ? null : undefined,
+          tabBarIcon: ({ focused }) => <TabIcon icon="calendar-check" focused={focused} label="Résa" />,
+        }}
       />
       <Tabs.Screen
         name="add"
