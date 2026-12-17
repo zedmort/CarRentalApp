@@ -2,8 +2,8 @@ import { createClient } from '@supabase/supabase-js';
 import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
-const SUPABASE_URL = 'https://yxtoczevxlefbretxhyz.supabase.co';
-const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6Inl4dG9jemV2eGxlZmJyZXR4aHl6Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzY2MTEzMTAsImV4cCI6MjA5MjE4NzMxMH0.YJIi3uFcDQaPY_o4aDyGylALjo1yZdfcr9APi8Y_Od0';
+const SUPABASE_URL = 'https://lbfdyzxahtiumirgsqpg.supabase.co';
+const SUPABASE_ANON_KEY = 'sb_publishable_FWg04ZDHkzaf7hP1BCns1w_21LCM0Mn';
 
 // SecureStore has a 2048-byte limit per key.
 // Split large values (JWT tokens) into chunks to avoid the warning.
