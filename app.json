@@ -4,7 +4,7 @@
     "slug": "cargo-rental",
     "version": "1.0.0",
     "orientation": "portrait",
-    "icon": "./assets/cargo2.png",
+    "icon": "./assets/icon.png",
     "userInterfaceStyle": "dark",
     "splash": {
       "image": "./assets/splash.png",
@@ -25,11 +25,13 @@
       },
       "package": "com.cargo.rental",
       "permissions": [
-        "CAMERA",
-        "READ_EXTERNAL_STORAGE",
-        "WRITE_EXTERNAL_STORAGE",
-        "ACCESS_FINE_LOCATION",
-        "ACCESS_COARSE_LOCATION"
+        "android.permission.CAMERA",
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.WRITE_EXTERNAL_STORAGE",
+        "android.permission.ACCESS_FINE_LOCATION",
+        "android.permission.ACCESS_COARSE_LOCATION",
+        "android.permission.CAMERA",
+        "android.permission.RECORD_AUDIO"
       ]
     },
     "sdkVersion": "54.0.0",
@@ -48,8 +50,15 @@
           "photosPermission": "Allow CarGo to access your photos."
         }
       ],
-      "@react-native-community/datetimepicker"
+      "@react-native-community/datetimepicker",
+      "expo-font"
     ],
-    "scheme": "cargo"
+    "scheme": "cargo",
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "a270d713-b4af-449b-833e-9e5c2b5cc7f9"
+      }
+    }
   }
 }

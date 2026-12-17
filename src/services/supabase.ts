@@ -1,4 +1,5 @@
 import { createClient } from '@supabase/supabase-js';
+import { Platform } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 
 const SUPABASE_URL = 'https://yxtoczevxlefbretxhyz.supabase.co';
@@ -10,6 +11,10 @@ const CHUNK_SIZE = 1800;
 
 const ChunkedSecureStore = {
   getItem: async (key: string): Promise<string | null> => {
+    if (Platform.OS === 'web') {
+      return globalThis.localStorage?.getItem(key) ?? null;
+    }
+
     const count = await SecureStore.getItemAsync(`${key}_chunks`);
     if (!count) return SecureStore.getItemAsync(key); // backwards compat
     const chunks: string[] = [];
@@ -21,6 +26,11 @@ const ChunkedSecureStore = {
     return chunks.join('');
   },
   setItem: async (key: string, value: string): Promise<void> => {
+    if (Platform.OS === 'web') {
+      globalThis.localStorage?.setItem(key, value);
+      return;
+    }
+
     if (value.length <= CHUNK_SIZE) {
       await SecureStore.setItemAsync(key, value);
       return;
@@ -32,6 +42,11 @@ const ChunkedSecureStore = {
     }
   },
   removeItem: async (key: string): Promise<void> => {
+    if (Platform.OS === 'web') {
+      globalThis.localStorage?.removeItem(key);
+      return;
+    }
+
     const count = await SecureStore.getItemAsync(`${key}_chunks`);
     if (count) {
       await SecureStore.deleteItemAsync(`${key}_chunks`);
